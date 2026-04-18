@@ -1,0 +1,71 @@
+URL   := http://192.168.153.125:8080/sdcard/test.mp4
+N     := 10
+OUT   := merged.mp4
+
+TOTAL := $(shell curl -sL -I "$(URL)" | awk -v IGNORECASE=1 '/Content-Length:/ {print $$2}' | tr -d '\r')
+ifeq ($(TOTAL),)
+$(error Cannot get Content-Length)
+endif
+
+PARTS := $(shell seq 1 $(N))
+
+all: $(OUT)
+
+$(OUT): $(PARTS)
+	@echo "Merging parts..."
+	@for i in $(PARTS); do cat $$i; done > $@
+	@md5sum $@
+
+$(PARTS): %:
+	@total=$(TOTAL); \
+	if [ -z "$$total" ] || [ 2000 -gt "$$total"  ]; then \
+		echo "Error: Content-Length is zero or empty"; exit 1; \
+	fi; \
+	size=$$((total / $(N))); \
+	rem=$$((total % $(N))); \
+	start=0; \
+	for i in $$(seq 1 $(N)); do \
+		cur_size=$$size; \
+		[ $$i -le $$rem ] && cur_size=$$((cur_size + 1)); \
+		end=$$((start + cur_size - 1)); \
+		if [ $$i -eq $* ]; then \
+			tmp="$*.tmp"; \
+			if [ -f "$$tmp" ]; then \
+				actual=$$(stat -c %s "$$tmp" 2>/dev/null || stat -f %z "$$tmp" 2>/dev/null); \
+			else \
+				actual=0; \
+			fi; \
+			if [ $$actual -eq $$cur_size ]; then \
+				mv "$$tmp" "$@"; \
+				echo "Part $* already complete."; \
+				break; \
+			fi; \
+			if [ $$actual -gt $$cur_size ]; then \
+				rm -f "$$tmp"; \
+				actual=0; \
+			fi; \
+			resume_start=$$((start + actual)); \
+			if [ $$resume_start -le $$end ]; then \
+				echo "Downloading part $* ($$resume_start-$$end)"; \
+				curl -s --header "Range: bytes=$$resume_start-$$end" "$(URL)" >> "$$tmp"; \
+				new_actual=$$(stat -c %s "$$tmp" 2>/dev/null || stat -f %z "$$tmp" 2>/dev/null); \
+				if [ $$new_actual -eq $$cur_size ]; then \
+					mv "$$tmp" "$@"; \
+					echo "Part $* done."; \
+				else \
+					echo "Error: part $* size mismatch."; \
+					exit 1; \
+				fi; \
+			else \
+				mv "$$tmp" "$@"; \
+			fi; \
+			break; \
+		fi; \
+		start=$$((end + 1)); \
+	done
+
+clean:
+	rm -f $(PARTS) $(OUT) *.tmp
+
+.PHONY: all clean
+
