@@ -1,0 +1,42 @@
+# Makefile
+URL   := http://192.168.153.125:8080/sdcard/test.mp4
+N     := 10
+OUT   := merged.mp4
+
+# 获取文件总大小（字节）
+TOTAL := $(shell curl -sL -I "$(URL)" | awk -v IGNORECASE=1 '/Content-Length:/ {print $$2}' | tr -d '\r')
+
+# 分片文件名列表 (1 2 3 ... N)
+PARTS := $(shell seq 1 $(N))
+
+all: $(OUT)
+
+$(OUT): $(PARTS)
+	@echo "Merging parts..."
+	@for i in $(PARTS); do cat $$i; done > $@
+	@echo "Merged file MD5:"
+	@md5sum $@
+
+# 分片下载规则：内部用 shell 计算
+$(PARTS): %:
+	@total=$(TOTAL); \
+	if [ -z "$$total" ]; then echo "Cannot get Content-Length"; exit 1; fi; \
+	size=$$((total / $(N))); \
+	rem=$$((total % $(N))); \
+	start=0; \
+	for i in $$(seq 1 $(N)); do \
+		cur_size=$$size; \
+		if [ $$i -le $$rem ]; then cur_size=$$((cur_size + 1)); fi; \
+		end=$$((start + cur_size - 1)); \
+		if [ $$i -eq $* ]; then \
+			echo "Downloading part $* (bytes $$start-$$end)"; \
+			curl -s --header "Range: bytes=$$start-$$end" "$(URL)" -o $*.tmp && mv $*.tmp $@; \
+			break; \
+		fi; \
+		start=$$((end + 1)); \
+	done
+
+clean:
+	rm -f $(PARTS) $(OUT)
+
+.PHONY: all clean
